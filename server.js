@@ -28,8 +28,14 @@ var qr = require("./qr.js");
 var PORT = parseInt(process.env.PORT || "3000", 10);
 var MAX_BYTES = parseInt(process.env.MAX_UPLOAD_MB || "300", 10) * 1024 * 1024;
 var ROOT = __dirname;
-var UPLOAD_DIR = path.join(ROOT, "uploads");
-if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR);
+var UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(ROOT, "uploads");
+try {
+  if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  fs.accessSync(UPLOAD_DIR, fs.constants.W_OK);
+} catch (e) {
+  UPLOAD_DIR = path.join(require("os").tmpdir(), "pardhan-jaat-uploads");
+  if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+}
 
 function escXml(s) {
   return String(s == null ? "" : s)
@@ -255,7 +261,8 @@ function handler(req, res) {
 }
 
 var server;
-if (process.env.TLS_KEY && process.env.TLS_CERT) {
+if (process.env.TLS_KEY && process.env.TLS_CERT &&
+    fs.existsSync(process.env.TLS_KEY) && fs.existsSync(process.env.TLS_CERT)) {
   server = https.createServer({
     key: fs.readFileSync(process.env.TLS_KEY),
     cert: fs.readFileSync(process.env.TLS_CERT)

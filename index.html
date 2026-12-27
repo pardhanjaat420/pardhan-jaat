@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pardhan jaat</title>
+<style>
+  * { -webkit-box-sizing: border-box; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif;
+    background: #111111; color: #ffffff; margin: 0; padding: 20px 16px 40px;
+  }
+  .wrap { max-width: 520px; margin: 0 auto; }
+  h1 {
+    text-align: center; font-size: 34px; margin: 10px 0 4px;
+    letter-spacing: 1px; font-style: italic;
+  }
+  .sub { text-align: center; color: #aaaaaa; margin: 0 0 22px; font-size: 15px; }
+  .card {
+    background: #1c1c1e; border: 1px solid #333333; border-radius: 16px;
+    padding: 18px; margin-bottom: 16px;
+  }
+  label { display: block; font-size: 14px; color: #cccccc; margin: 12px 0 6px; }
+  input[type="text"], input[type="url"] {
+    width: 100%; padding: 12px; font-size: 16px; border-radius: 10px;
+    border: 1px solid #444444; background: #000000; color: #ffffff;
+    -webkit-appearance: none; appearance: none;
+  }
+  input[type="file"] { width: 100%; font-size: 16px; color: #ffffff; padding: 8px 0; }
+  .fileName { font-size: 17px; font-weight: bold; word-break: break-all; margin-top: 8px; }
+  .fileSize { color: #aaaaaa; font-size: 14px; }
+  button, a.btn {
+    display: block; width: 100%; padding: 15px; margin-top: 16px;
+    background: #0a84ff; color: #ffffff; font-size: 18px; font-weight: bold;
+    border: none; border-radius: 14px; text-align: center; text-decoration: none;
+    cursor: pointer; -webkit-appearance: none; appearance: none;
+  }
+  button.secondary { background: #2c2c2e; }
+  button:disabled { background: #555555; }
+  .barOuter { background: #333333; border-radius: 8px; height: 14px; margin-top: 14px; display: none; }
+  .barInner { background: #0a84ff; height: 14px; border-radius: 8px; width: 0%; }
+  .status { margin-top: 10px; font-size: 15px; color: #cccccc; word-break: break-all; }
+  .warn { color: #ffb340; font-size: 14px; margin-top: 10px; }
+  .err { color: #ff6961; font-size: 15px; margin-top: 10px; word-break: break-all; }
+  .result { display: none; text-align: center; }
+  .result canvas { max-width: 80vw; height: auto; background: #ffffff; border-radius: 8px; margin-top: 14px; }
+  .linkText {
+    font-size: 13px; color: #9ecbff; word-break: break-all; margin-top: 12px;
+    -webkit-user-select: all; user-select: all;
+  }
+  textarea {
+    width: 100%; height: 150px; margin-top: 10px; font-size: 12px;
+    background: #000000; color: #cccccc; border: 1px solid #444444; border-radius: 10px;
+    padding: 10px;
+  }
+  .small { color: #999999; font-size: 13px; line-height: 1.5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Pardhan jaat</h1>
+  <p class="sub">IPA file dalo, Direct Install link banao</p>
+
+  <div class="card">
+    <label for="fileInput">1. Apni .ipa file choose karo</label>
+    <input type="file" id="fileInput">
+    <div class="fileName" id="fileName"></div>
+    <div class="fileSize" id="fileSize"></div>
+
+    <label for="titleInput">App ka naam (title)</label>
+    <input type="text" id="titleInput" placeholder="File se apne aap bhar jayega">
+    <label for="bundleInput">Bundle ID</label>
+    <input type="text" id="bundleInput" placeholder="com.example.app" autocapitalize="none" autocorrect="off">
+    <label for="versionInput">Version</label>
+    <input type="text" id="versionInput" value="1.0" autocapitalize="none" autocorrect="off">
+
+    <button id="uploadBtn" type="button">Upload karke Install link banao</button>
+    <div class="barOuter" id="barOuter"><div class="barInner" id="barInner"></div></div>
+    <div class="status" id="uploadStatus"></div>
+    <div class="err" id="uploadError"></div>
+  </div>
+
+  <div class="card">
+    <label for="ipaUrlInput">2. Ya public HTTPS IPA link paste karo</label>
+    <input type="url" id="ipaUrlInput" placeholder="https://example.com/app.ipa" autocapitalize="none" autocorrect="off">
+    <button id="urlBtn" type="button" class="secondary">Is link se Install link banao</button>
+    <div class="err" id="urlError"></div>
+    <p class="small">IPA ka link public HTTPS hona chahiye. Manifest bhi HTTPS par
+    hona chahiye, isliye ye page jis server par chalta hai wahi manifest deta hai.</p>
+  </div>
+
+  <div class="card result" id="resultCard">
+    <div class="fileName" id="resultName"></div>
+    <a class="btn" id="installBtn" href="#">Direct Install</a>
+    <canvas id="qrCanvas" width="290" height="290"></canvas>
+    <div class="warn" id="qrWarn"></div>
+    <div class="linkText" id="installLinkText"></div>
+    <button id="copyBtn" type="button" class="secondary">Install link copy karo</button>
+    <label for="manifestText">manifest.plist</label>
+    <textarea id="manifestText" readonly="readonly"></textarea>
+    <button id="manifestBtn" type="button" class="secondary">manifest.plist download karo</button>
+  </div>
+
+  <p class="small">Dhyaan rahe: install tabhi hoga jab IPA is iPhone ke liye signed ho.
+  Bina sign wali file ko iOS rok dega. App jis iOS version se neeche bani hi nahi hai
+  (uska MinimumOSVersion), us phone par wo nahi chalegi, link banne se bhi nahi.</p>
+</div>
+
+<script src="qr.js"></script>
+<script>
+(function () {
+  "use strict";
+  function $(id) { return document.getElementById(id); }
+  var chosenFile = null;
+  var lastManifest = "";
+  var lastInstallUrl = "";
+
+  function escXml(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+  }
+  function manifestPlist(ipaUrl, bundleId, title, version) {
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' +
+      '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" ' +
+      '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n' +
+      '<plist version="1.0">\n<dict>\n  <key>items</key>\n  <array>\n    <dict>\n' +
+      '      <key>assets</key>\n      <array>\n        <dict>\n' +
+      '          <key>kind</key>\n          <string>software-package</string>\n' +
+      '          <key>url</key>\n          <string>' + escXml(ipaUrl) + '</string>\n' +
+      '        </dict>\n      </array>\n' +
+      '      <key>metadata</key>\n      <dict>\n' +
+      '        <key>bundle-identifier</key>\n        <string>' + escXml(bundleId) + '</string>\n' +
+      '        <key>bundle-version</key>\n        <string>' + escXml(version) + '</string>\n' +
+      '        <key>kind</key>\n        <string>software</string>\n' +
+      '        <key>title</key>\n        <string>' + escXml(title) + '</string>\n' +
+      '      </dict>\n    </dict>\n  </array>\n</dict>\n</plist>\n';
+  }
+  function fields() {
+    return {
+      title: $("titleInput").value.replace(/^\s+|\s+$/g, "") || "App",
+      bundleId: $("bundleInput").value.replace(/^\s+|\s+$/g, "") || "com.example.app",
+      version: $("versionInput").value.replace(/^\s+|\s+$/g, "") || "1.0"
+    };
+  }
+  function showResult(name, manifestUrl, ipaUrl) {
+    var f = fields();
+    lastManifest = manifestPlist(ipaUrl, f.bundleId, f.title, f.version);
+    lastInstallUrl = "itms-services://?action=download-manifest&url=" +
+      encodeURIComponent(manifestUrl);
+    $("resultName").textContent = name;
+    $("installBtn").href = lastInstallUrl;
+    $("installLinkText").textContent = lastInstallUrl;
+    $("manifestText").value = lastManifest;
+    $("resultCard").style.display = "block";
+    var qr = window.PardhanQr ? window.PardhanQr.encodeText(lastInstallUrl) : null;
+    if (qr) {
+      window.PardhanQr.drawToCanvas(qr, $("qrCanvas"), 5, 4);
+      $("qrCanvas").style.display = "inline-block";
+      $("qrWarn").textContent = "";
+    } else {
+      $("qrCanvas").style.display = "none";
+      $("qrWarn").textContent = "Link QR ke liye bahut lamba hai. " +
+        "Upload wala tareeka use karo, uska link chhota banta hai.";
+    }
+    if (window.scrollTo) window.scrollTo(0, document.body.scrollHeight);
+  }
+
+  $("fileInput").addEventListener("change", function () {
+    var file = this.files && this.files[0];
+    chosenFile = file || null;
+    $("uploadError").textContent = "";
+    if (!file) { $("fileName").textContent = ""; $("fileSize").textContent = ""; return; }
+    $("fileName").textContent = file.name;
+    $("fileSize").textContent = (file.size / 1048576).toFixed(1) + " MB";
+    if (!$("titleInput").value) {
+      $("titleInput").value = file.name.replace(/\.ipa$/i, "");
+    }
+  }, false);
+
+  $("uploadBtn").addEventListener("click", function () {
+    $("uploadError").textContent = "";
+    if (!chosenFile) { $("uploadError").textContent = "Pehle .ipa file choose karo."; return; }
+    if (!/\.ipa$/i.test(chosenFile.name)) {
+      $("uploadError").textContent = "Sirf .ipa file chalegi.";
+      return;
+    }
+    if (window.location.protocol !== "http:" && window.location.protocol !== "https:") {
+      $("uploadError").textContent = "Upload ke liye ye page server par khula hona chahiye. " +
+        "Neeche public HTTPS IPA link wala tareeka use karo.";
+      return;
+    }
+    var f = fields();
+    var btn = $("uploadBtn");
+    btn.disabled = true;
+    $("barOuter").style.display = "block";
+    $("barInner").style.width = "0%";
+    $("uploadStatus").textContent = "Upload ho raha hai, page khula rakho...";
+
+    var xhr = new XMLHttpRequest();
+    xhr.open("POST", "/upload", true);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.setRequestHeader("X-File-Name", encodeURIComponent(chosenFile.name));
+    xhr.setRequestHeader("X-Title", encodeURIComponent(f.title));
+    xhr.setRequestHeader("X-Bundle-Id", encodeURIComponent(f.bundleId));
+    xhr.setRequestHeader("X-Version", encodeURIComponent(f.version));
+    if (xhr.upload) {
+      xhr.upload.onprogress = function (e) {
+        if (e.lengthComputable) {
+          var pct = Math.round(e.loaded * 100 / e.total);
+          $("barInner").style.width = pct + "%";
+          $("uploadStatus").textContent = "Upload " + pct + "%";
+        }
+      };
+    }
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) return;
+      btn.disabled = false;
+      var data = null;
+      try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
+      if (xhr.status >= 200 && xhr.status < 300 && data && data.installUrl) {
+        $("barInner").style.width = "100%";
+        $("uploadStatus").textContent = "Upload pura. Install link ban gaya.";
+        if (!data.isHttps) {
+          $("uploadError").textContent = "Ye server abhi HTTPS par nahi hai. " +
+            "iPhone install ke liye public HTTPS address zaroori hai.";
+        }
+        showResult(data.fileName, data.manifestUrl, data.ipaUrl);
+      } else {
+        $("uploadStatus").textContent = "";
+        $("uploadError").textContent = (data && data.error) ||
+          "Upload nahi hua. Server chal raha hai ke nahi, check karo.";
+      }
+    };
+    xhr.onerror = function () {
+      btn.disabled = false;
+      $("uploadStatus").textContent = "";
+      $("uploadError").textContent = "Network error. Dobara try karo.";
+    };
+    xhr.send(chosenFile);
+  }, false);
+
+  $("urlBtn").addEventListener("click", function () {
+    $("urlError").textContent = "";
+    var ipaUrl = $("ipaUrlInput").value.replace(/^\s+|\s+$/g, "");
+    if (!/^https:\/\//i.test(ipaUrl)) {
+      $("urlError").textContent = "Public HTTPS link dalo (https:// se shuru).";
+      return;
+    }
+    if (window.location.protocol !== "http:" && window.location.protocol !== "https:") {
+      $("urlError").textContent = "Manifest host karne ke liye ye page server par khula hona chahiye.";
+      return;
+    }
+    var f = fields();
+    var manifestUrl = window.location.protocol + "//" + window.location.host +
+      "/manifest.plist?ipa=" + encodeURIComponent(ipaUrl) +
+      "&bundle=" + encodeURIComponent(f.bundleId) +
+      "&title=" + encodeURIComponent(f.title) +
+      "&version=" + encodeURIComponent(f.version);
+    var name = ipaUrl.split("/").pop().split("?")[0] || f.title;
+    try { name = decodeURIComponent(name); } catch (e) {}
+    showResult(name, manifestUrl, ipaUrl);
+  }, false);
+
+  $("copyBtn").addEventListener("click", function () {
+    var ta = document.createElement("textarea");
+    ta.value = lastInstallUrl;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); } catch (e) {}
+    document.body.removeChild(ta);
+    $("copyBtn").textContent = "Copy ho gaya";
+    setTimeout(function () { $("copyBtn").textContent = "Install link copy karo"; }, 1500);
+  }, false);
+
+  $("manifestBtn").addEventListener("click", function () {
+    var blob = new Blob([lastManifest], { type: "application/xml" });
+    var a = document.createElement("a");
+    a.href = window.URL.createObjectURL(blob);
+    a.download = "manifest.plist";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { window.URL.revokeObjectURL(a.href); }, 1000);
+  }, false);
+})();
+</script>
+</body>
+</html>

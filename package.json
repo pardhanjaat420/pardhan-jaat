@@ -1,0 +1,1 @@
+{"description":"BetaDrop-style IPA install website (upload IPA, get itms-services install link and QR)","engines":{"node":">=12"},"license":"MIT","main":"server.js","name":"pardhan-jaat","scripts":{"start":"node server.js"},"version":"1.0.0"}

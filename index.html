@@ -54,6 +54,12 @@
     padding: 10px;
   }
   .small { color: #999999; font-size: 13px; line-height: 1.5; }
+  .dropZone { border: 2px dashed #444444; border-radius: 14px; padding: 22px 14px; text-align: center; cursor: pointer; }
+  .dropZone.drag { border-color: #0a84ff; background: #10233a; }
+  .dropText { font-size: 17px; font-weight: bold; }
+  .dropHint { color: #aaaaaa; font-size: 13px; margin-top: 6px; }
+  #fileInput { display: none; }
+  #uploadBtn { display: none; }
 </style>
 </head>
 <body>
@@ -62,7 +68,10 @@
   <p class="sub">IPA file dalo, Direct Install link banao</p>
 
   <div class="card">
-    <label for="fileInput">1. Apni .ipa file choose karo</label>
+    <div class="dropZone" id="dropZone">
+      <div class="dropText">.ipa file yahan dalo</div>
+      <div class="dropHint">Tap karke choose karo, ya file kheench ke chhodo — upload apne aap shuru ho jayega</div>
+    </div>
     <input type="file" id="fileInput">
     <div class="fileName" id="fileName"></div>
     <div class="fileSize" id="fileSize"></div>
@@ -101,9 +110,6 @@
     <button id="manifestBtn" type="button" class="secondary">manifest.plist download karo</button>
   </div>
 
-  <p class="small">Dhyaan rahe: install tabhi hoga jab IPA is iPhone ke liye signed ho.
-  Bina sign wali file ko iOS rok dega. App jis iOS version se neeche bani hi nahi hai
-  (uska MinimumOSVersion), us phone par wo nahi chalegi, link banne se bhi nahi.</p>
 </div>
 
 <script src="qr.js"></script>
@@ -166,22 +172,32 @@
     if (window.scrollTo) window.scrollTo(0, document.body.scrollHeight);
   }
 
-  $("fileInput").addEventListener("change", function () {
-    var file = this.files && this.files[0];
-    chosenFile = file || null;
+  function fmtSize(bytes) {
+    if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(2) + " GB";
+    if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + " MB";
+    if (bytes >= 1024) return Math.round(bytes / 1024) + " KB";
+    return bytes + " B";
+  }
+  function fmtTime(sec) {
+    if (!isFinite(sec) || sec < 0) return "";
+    sec = Math.round(sec);
+    if (sec < 60) return sec + " sec baaki";
+    var m = Math.floor(sec / 60), r = sec % 60;
+    if (m < 60) return m + " min " + r + " sec baaki";
+    return Math.floor(m / 60) + " ghante " + (m % 60) + " min baaki";
+  }
+  var uploading = false;
+
+  function startUpload(file) {
     $("uploadError").textContent = "";
-    if (!file) { $("fileName").textContent = ""; $("fileSize").textContent = ""; return; }
+    if (!file) return;
+    chosenFile = file;
     $("fileName").textContent = file.name;
-    $("fileSize").textContent = (file.size / 1048576).toFixed(1) + " MB";
+    $("fileSize").textContent = fmtSize(file.size);
     if (!$("titleInput").value) {
       $("titleInput").value = file.name.replace(/\.ipa$/i, "");
     }
-  }, false);
-
-  $("uploadBtn").addEventListener("click", function () {
-    $("uploadError").textContent = "";
-    if (!chosenFile) { $("uploadError").textContent = "Pehle .ipa file choose karo."; return; }
-    if (!/\.ipa$/i.test(chosenFile.name)) {
+    if (!/\.ipa$/i.test(file.name)) {
       $("uploadError").textContent = "Sirf .ipa file chalegi.";
       return;
     }
@@ -190,35 +206,59 @@
         "Neeche public HTTPS IPA link wala tareeka use karo.";
       return;
     }
+    if (uploading) return;
+    uploading = true;
     var f = fields();
     var btn = $("uploadBtn");
+    btn.style.display = "none";
     btn.disabled = true;
+    $("resultCard").style.display = "none";
     $("barOuter").style.display = "block";
     $("barInner").style.width = "0%";
-    $("uploadStatus").textContent = "Upload ho raha hai, page khula rakho...";
+    $("uploadStatus").textContent = "Upload 0% — page khula rakho...";
+    var t0 = new Date().getTime();
+    var lastLoaded = 0, lastTime = t0, speed = 0;
 
     var xhr = new XMLHttpRequest();
     xhr.open("POST", "/upload", true);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
-    xhr.setRequestHeader("X-File-Name", encodeURIComponent(chosenFile.name));
+    xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
     xhr.setRequestHeader("X-Title", encodeURIComponent(f.title));
     xhr.setRequestHeader("X-Bundle-Id", encodeURIComponent(f.bundleId));
     xhr.setRequestHeader("X-Version", encodeURIComponent(f.version));
     if (xhr.upload) {
       xhr.upload.onprogress = function (e) {
-        if (e.lengthComputable) {
-          var pct = Math.round(e.loaded * 100 / e.total);
-          $("barInner").style.width = pct + "%";
-          $("uploadStatus").textContent = "Upload " + pct + "%";
+        if (!e.lengthComputable) return;
+        var now = new Date().getTime();
+        var pct = Math.round(e.loaded * 100 / e.total);
+        $("barInner").style.width = pct + "%";
+        if (now > lastTime && e.loaded > lastLoaded) {
+          var inst = (e.loaded - lastLoaded) * 1000 / (now - lastTime);
+          speed = speed ? (speed * 0.7 + inst * 0.3) : inst;
+          lastLoaded = e.loaded; lastTime = now;
         }
+        var txt = "Upload " + pct + "%  (" + fmtSize(e.loaded) + " / " + fmtSize(e.total) + ")";
+        if (speed > 0) {
+          txt += "  •  " + fmtSize(speed) + "/sec";
+          if (e.loaded < e.total) txt += "  •  " + fmtTime((e.total - e.loaded) / speed);
+        }
+        $("uploadStatus").textContent = txt;
       };
+    }
+    function fail(msg) {
+      uploading = false;
+      btn.disabled = false;
+      btn.style.display = "block";
+      btn.textContent = "Dobara try karo";
+      $("uploadStatus").textContent = "";
+      $("uploadError").textContent = msg;
     }
     xhr.onreadystatechange = function () {
       if (xhr.readyState !== 4) return;
-      btn.disabled = false;
       var data = null;
       try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
       if (xhr.status >= 200 && xhr.status < 300 && data && data.installUrl) {
+        uploading = false;
         $("barInner").style.width = "100%";
         $("uploadStatus").textContent = "Upload pura. Install link ban gaya.";
         if (!data.isHttps) {
@@ -227,17 +267,35 @@
         }
         showResult(data.fileName, data.manifestUrl, data.ipaUrl);
       } else {
-        $("uploadStatus").textContent = "";
-        $("uploadError").textContent = (data && data.error) ||
-          "Upload nahi hua. Server chal raha hai ke nahi, check karo.";
+        fail((data && data.error) || "Upload nahi hua. Server chal raha hai ke nahi, check karo.");
       }
     };
-    xhr.onerror = function () {
-      btn.disabled = false;
-      $("uploadStatus").textContent = "";
-      $("uploadError").textContent = "Network error. Dobara try karo.";
-    };
-    xhr.send(chosenFile);
+    xhr.onerror = function () { fail("Network error. Dobara try karo."); };
+    xhr.send(file);
+  }
+
+  $("fileInput").addEventListener("change", function () {
+    var file = this.files && this.files[0];
+    if (file) startUpload(file);
+    this.value = "";
+  }, false);
+
+  var dz = $("dropZone");
+  dz.addEventListener("click", function () { $("fileInput").click(); }, false);
+  function stopEv(e) { e.preventDefault(); e.stopPropagation(); }
+  dz.addEventListener("dragenter", function (e) { stopEv(e); dz.className = "dropZone drag"; }, false);
+  dz.addEventListener("dragover", function (e) { stopEv(e); dz.className = "dropZone drag"; }, false);
+  dz.addEventListener("dragleave", function (e) { stopEv(e); dz.className = "dropZone"; }, false);
+  dz.addEventListener("drop", function (e) {
+    stopEv(e); dz.className = "dropZone";
+    var file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) startUpload(file);
+  }, false);
+  document.addEventListener("dragover", stopEv, false);
+  document.addEventListener("drop", stopEv, false);
+
+  $("uploadBtn").addEventListener("click", function () {
+    if (chosenFile) startUpload(chosenFile);
   }, false);
 
   $("urlBtn").addEventListener("click", function () {

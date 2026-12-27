@@ -354,6 +354,19 @@ function route(req, res) {
       send(res, 200, "application/javascript; charset=utf-8", data);
     });
   }
+  if (pathname === "/photo.jpg") {
+    return fs.readFile(path.join(ROOT, "photo.jpg"), function (err, data) {
+      if (err) return send(res, 404, "text/plain", "Not found");
+      securityHeaders(res);
+      res.writeHead(200, {
+        "Content-Type": "image/jpeg",
+        "Content-Length": data.length,
+        "Cache-Control": "public, max-age=86400"
+      });
+      if (req.method === "HEAD") return res.end();
+      res.end(data);
+    });
+  }
 
   var m;
   if ((m = pathname.match(/^\/files\/([a-z0-9]{8,32})\.ipa$/))) {

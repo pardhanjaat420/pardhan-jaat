@@ -217,9 +217,9 @@
     $("fileName").textContent = file.name;
     $("fileSize").textContent = fmtSize(file.size);
     if (!$("titleInput").value) {
-      $("titleInput").value = file.name.replace(/\.ipa$/i, "");
+      $("titleInput").value = file.name.replace(/\.ipa(?:\s+\d+)?$/i, "");
     }
-    if (!/\.ipa$/i.test(file.name)) {
+    if (!/\.ipa(?:\s+\d+)?$/i.test(file.name)) {
       $("uploadError").textContent = "Sirf .ipa file chalegi.";
       return;
     }
@@ -244,7 +244,8 @@
     var xhr = new XMLHttpRequest();
     xhr.open("POST", "/upload", true);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
-    xhr.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
+    xhr.setRequestHeader("X-File-Name",
+      encodeURIComponent(file.name.replace(/\.ipa(?:\s+\d+)?$/i, ".ipa")));
     xhr.setRequestHeader("X-Title", encodeURIComponent(f.title));
     xhr.setRequestHeader("X-Bundle-Id", encodeURIComponent(f.bundleId));
     xhr.setRequestHeader("X-Version", encodeURIComponent(f.version));

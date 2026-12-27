@@ -147,9 +147,11 @@ function handleUpload(req, res) {
       Math.round(MAX_BYTES / 1048576) + " MB)." });
   }
   var fileName = cleanText(path.basename(safeDecode(req.headers["x-file-name"] || "app.ipa")), 120);
-  if (!/\.ipa$/i.test(fileName)) {
+  if (!/\.ipa(?:\s+\d+)?$/i.test(fileName)) {
     return sendJson(res, 400, { error: "Sirf .ipa file upload karo." });
   }
+  // iOS duplicate suffix ("YoYo 2.0.1.ipa 3") -> store as "...ipa"
+  fileName = fileName.replace(/\.ipa(?:\s+\d+)?$/i, ".ipa");
   var title = cleanText(safeDecode(req.headers["x-title"] || ""), 100) ||
     fileName.replace(/\.ipa$/i, "");
   var bundleId = cleanBundleId(safeDecode(req.headers["x-bundle-id"] || ""));

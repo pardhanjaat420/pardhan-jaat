@@ -37,6 +37,35 @@ try {
   if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 }
 
+function safeDecode(s) {
+  try { return decodeURIComponent(String(s || "")); } catch (e) { return ""; }
+}
+function cleanText(s, max) {
+  return String(s == null ? "" : s).replace(/[\u0000-\u001f\u007f]/g, "")
+    .trim().slice(0, max || 100);
+}
+function cleanBundleId(s) {
+  s = cleanText(s, 100);
+  return /^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(s) ? s : "com.example.app";
+}
+function cleanVersion(s) {
+  s = cleanText(s, 20);
+  return /^[0-9][0-9A-Za-z.-]*$/.test(s) ? s : "1.0";
+}
+function securityHeaders(res) {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("X-XSS-Protection", "0");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+  res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  res.setHeader("Content-Security-Policy",
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; " +
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.mzstatic.com; " +
+    "connect-src 'self'; object-src 'none'; base-uri 'none'; " +
+    "frame-ancestors 'none'; form-action 'self'");
+}
 function escXml(s) {
   return String(s == null ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -53,12 +82,19 @@ function baseUrl(req) {
     return process.env.PUBLIC_BASE_URL.replace(/\/+$/, "");
   }
   var proto = req.headers["x-forwarded-proto"] || (req.socket.encrypted ? "https" : "http");
-  proto = String(proto).split(",")[0].trim();
-  var host = req.headers["x-forwarded-host"] || req.headers.host || ("localhost:" + PORT);
+  proto = String(proto).split(",")[0].trim().toLowerCase();
+  if (proto !== "http" && proto !== "https") proto = "https";
+  var host = String(req.headers["x-forwarded-host"] || req.headers.host || ("localhost:" + PORT))
+    .split(",")[0].trim();
+  if (!/^[A-Za-z0-9.-]+(:[0-9]{1,5})?$/.test(host)) host = "localhost:" + PORT;
   return proto + "://" + host;
 }
 
 function manifestPlist(ipaUrl, bundleId, title, version) {
+  bundleId = cleanBundleId(bundleId);
+  title = cleanText(title, 100) || "App";
+  version = cleanVersion(version);
+  ipaUrl = cleanText(ipaUrl, 2048);
   return '<?xml version="1.0" encoding="UTF-8"?>\n' +
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" ' +
     '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n' +
@@ -79,15 +115,24 @@ function installUrl(manifestUrl) {
   return "itms-services://?action=download-manifest&url=" + encodeURIComponent(manifestUrl);
 }
 
-function metaPath(id) { return path.join(UPLOAD_DIR, id + ".json"); }
-function ipaPath(id) { return path.join(UPLOAD_DIR, id + ".ipa"); }
+function validId(id) { return /^[a-z0-9]{8,32}$/.test(id || ""); }
+function metaPath(id) {
+  if (!validId(id)) throw new Error("bad id");
+  return path.join(UPLOAD_DIR, id + ".json");
+}
+function ipaPath(id) {
+  if (!validId(id)) throw new Error("bad id");
+  return path.join(UPLOAD_DIR, id + ".ipa");
+}
 function readMeta(id) {
+  if (!validId(id)) return null;
   try { return JSON.parse(fs.readFileSync(metaPath(id), "utf8")); }
   catch (e) { return null; }
 }
-function validId(id) { return /^[a-z0-9]{8,32}$/.test(id || ""); }
 
 function send(res, code, type, body) {
+  if (res.headersSent) return;
+  securityHeaders(res);
   res.writeHead(code, { "Content-Type": type, "Cache-Control": "no-store" });
   res.end(body);
 }
@@ -96,14 +141,19 @@ function sendJson(res, code, obj) {
 }
 
 function handleUpload(req, res) {
-  var fileName = decodeURIComponent(req.headers["x-file-name"] || "app.ipa");
+  var declared = parseInt(req.headers["content-length"] || "0", 10);
+  if (declared > MAX_BYTES) {
+    return sendJson(res, 413, { error: "File bahut badi hai (max " +
+      Math.round(MAX_BYTES / 1048576) + " MB)." });
+  }
+  var fileName = cleanText(path.basename(safeDecode(req.headers["x-file-name"] || "app.ipa")), 120);
   if (!/\.ipa$/i.test(fileName)) {
     return sendJson(res, 400, { error: "Sirf .ipa file upload karo." });
   }
-  var title = decodeURIComponent(req.headers["x-title"] || "") ||
+  var title = cleanText(safeDecode(req.headers["x-title"] || ""), 100) ||
     fileName.replace(/\.ipa$/i, "");
-  var bundleId = decodeURIComponent(req.headers["x-bundle-id"] || "") || "com.example.app";
-  var version = decodeURIComponent(req.headers["x-version"] || "") || "1.0";
+  var bundleId = cleanBundleId(safeDecode(req.headers["x-bundle-id"] || ""));
+  var version = cleanVersion(safeDecode(req.headers["x-version"] || ""));
 
   var id = crypto.randomBytes(6).toString("hex"); // 12 hex chars, short link
   var dest = ipaPath(id);
@@ -153,6 +203,87 @@ function handleUpload(req, res) {
   });
 }
 
+function handleSearch(req, res, query) {
+  var q = cleanText(query.q || "", 80);
+  if (!q) return sendJson(res, 400, { error: "App ka naam likho." });
+  var pathQ = "/search?term=" + encodeURIComponent(q) +
+    "&entity=software&country=IN&limit=10";
+  var done = false;
+  function fail() {
+    if (!done) { done = true; sendJson(res, 502, { error: "Search nahi hua. Dobara try karo." }); }
+  }
+  var up;
+  try {
+    up = https.get({
+      hostname: "itunes.apple.com", path: pathQ, method: "GET",
+      headers: { "Accept": "application/json", "User-Agent": "PardhanJaat/1.0" }
+    }, function (r) {
+      var chunks = [], total = 0;
+      r.on("data", function (c) {
+        total += c.length;
+        if (total > 1024 * 1024) { r.destroy(); fail(); return; }
+        chunks.push(c);
+      });
+      r.on("end", function () {
+        if (done) return;
+        var data = null;
+        try { data = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch (e) {}
+        if (!data || !data.results) return fail();
+        var out = [];
+        for (var i = 0; i < data.results.length && out.length < 10; i++) {
+          var a = data.results[i];
+          if (!a || !a.bundleId) continue;
+          var art = cleanText(a.artworkUrl100 || "", 500);
+          if (!/^https:\/\//i.test(art)) art = "";
+          out.push({
+            trackName: cleanText(a.trackName || "", 120),
+            bundleId: cleanBundleId(a.bundleId),
+            version: cleanVersion(a.version || ""),
+            artworkUrl100: art,
+            minimumOsVersion: cleanText(a.minimumOsVersion || "", 20)
+          });
+        }
+        done = true;
+        sendJson(res, 200, { results: out });
+      });
+      r.on("error", fail);
+    });
+  } catch (e) { return fail(); }
+  up.setTimeout(8000, function () { up.destroy(); fail(); });
+  up.on("error", fail);
+}
+
+function handleApps(req, res, query) {
+  var q = cleanText(query.q || "", 80).toLowerCase();
+  var base = baseUrl(req);
+  var out = [];
+  var names = [];
+  try { names = fs.readdirSync(UPLOAD_DIR); } catch (e) { names = []; }
+  for (var i = 0; i < names.length; i++) {
+    var m = names[i].match(/^([a-z0-9]{8,32})\.json$/);
+    if (!m) continue;
+    var id = m[1];
+    var meta = readMeta(id);
+    if (!meta || !fs.existsSync(ipaPath(id))) continue;
+    var title = cleanText(meta.title || "", 100);
+    var bundleId = cleanBundleId(meta.bundleId || "");
+    var version = cleanVersion(meta.version || "");
+    var fileName = cleanText(path.basename(String(meta.fileName || "")), 120);
+    var hay = (title + " " + bundleId + " " + version + " " + fileName).toLowerCase();
+    if (q && hay.indexOf(q) === -1) continue;
+    var manifestUrl = base + "/m/" + id + ".plist";
+    out.push({
+      id: id, title: title, bundleId: bundleId, version: version,
+      fileName: fileName,
+      createdAt: cleanText(meta.createdAt || "", 40),
+      installPageUrl: base + "/i/" + id,
+      installUrl: installUrl(manifestUrl)
+    });
+  }
+  out.sort(function (a, b) { return a.createdAt < b.createdAt ? 1 : -1; });
+  sendJson(res, 200, { results: out.slice(0, 50) });
+}
+
 function installPage(req, res, id) {
   var meta = readMeta(id);
   if (!meta || !fs.existsSync(ipaPath(id))) {
@@ -189,6 +320,14 @@ function installPage(req, res, id) {
 }
 
 function handler(req, res) {
+  try { route(req, res); }
+  catch (e) {
+    // Kabhi stack trace client ko mat bhejo.
+    if (!res.headersSent) send(res, 500, "text/plain; charset=utf-8", "Server error");
+    else res.end();
+  }
+}
+function route(req, res) {
   var parsed = url.parse(req.url, true);
   var pathname = parsed.pathname || "/";
 
@@ -197,6 +336,9 @@ function handler(req, res) {
   if (req.method !== "GET" && req.method !== "HEAD") {
     return send(res, 405, "text/plain; charset=utf-8", "Method not allowed");
   }
+
+  if (pathname === "/search") return handleSearch(req, res, parsed.query);
+  if (pathname === "/apps") return handleApps(req, res, parsed.query);
 
   if (pathname === "/" || pathname === "/index.html") {
     return fs.readFile(path.join(ROOT, "index.html"), function (err, data) {
@@ -216,8 +358,10 @@ function handler(req, res) {
     var file = ipaPath(m[1]);
     if (!fs.existsSync(file)) return send(res, 404, "text/plain", "Not found");
     var stat = fs.statSync(file);
+    securityHeaders(res);
     res.writeHead(200, {
       "Content-Type": "application/octet-stream",
+      "Content-Disposition": "attachment; filename=\"app.ipa\"",
       "Content-Length": stat.size,
       "Cache-Control": "no-store"
     });
@@ -235,10 +379,12 @@ function handler(req, res) {
 
   if (pathname === "/manifest.plist") {
     var q = parsed.query;
-    if (!q.ipa) return send(res, 400, "text/plain", "ipa parameter chahiye");
+    var ipaParam = cleanText(q.ipa || "", 2048);
+    if (!/^https:\/\/[^\s<>"']+$/i.test(ipaParam)) {
+      return send(res, 400, "text/plain", "Sahi HTTPS .ipa link chahiye");
+    }
     return send(res, 200, "application/xml; charset=utf-8",
-      manifestPlist(q.ipa, q.bundle || "com.example.app",
-                    q.title || "App", q.version || "1.0"));
+      manifestPlist(ipaParam, q.bundle, q.title, q.version));
   }
 
   if ((m = pathname.match(/^\/i\/([a-z0-9]{8,32})$/))) {
@@ -270,6 +416,13 @@ if (process.env.TLS_KEY && process.env.TLS_CERT &&
 } else {
   server = http.createServer(handler);
 }
+server.headersTimeout = 60000;
+server.requestTimeout = 15 * 60 * 1000; // badi IPA slow net par bhi aa jaye
+server.keepAliveTimeout = 5000;
+server.maxHeadersCount = 100;
+server.on("clientError", function (err, socket) {
+  try { socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"); } catch (e) {}
+});
 server.listen(PORT, function () {
   console.log("Pardhan jaat chal raha hai: port " + PORT +
     (process.env.TLS_KEY ? " (HTTPS)" : " (HTTP - public use ke liye HTTPS proxy lagao)"));

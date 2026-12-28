@@ -13,7 +13,7 @@
  *       TLS_KEY, TLS_CERT - paths to PEM files; if set, serves HTTPS itself.
  *                           Otherwise serves HTTP; put it behind an HTTPS
  *                           reverse proxy (nginx/Caddy/Cloudflare/Render...).
- *       MAX_UPLOAD_MB   (default 300)
+ *       MAX_UPLOAD_MB   (default 3072)
  */
 "use strict";
 
@@ -26,7 +26,10 @@ var url = require("url");
 var qr = require("./qr.js");
 
 var PORT = parseInt(process.env.PORT || "3000", 10);
-var MAX_BYTES = parseInt(process.env.MAX_UPLOAD_MB || "300", 10) * 1024 * 1024;
+// Default 600 MB: badi IPA (jaise ~390 MB) bhi aa jaye. Chunked upload se
+// memory par bojh nahi padta, file disk par tukdo mein judti hai.
+var MAX_BYTES = parseInt(process.env.MAX_UPLOAD_MB || "3072", 10) * 1024 * 1024;
+var CHUNK_BYTES = 5 * 1024 * 1024; // client 5 MB ke tukde bhejta hai
 var ROOT = __dirname;
 var UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(ROOT, "uploads");
 try {
@@ -138,6 +141,194 @@ function send(res, code, type, body) {
 }
 function sendJson(res, code, obj) {
   send(res, code, "application/json; charset=utf-8", JSON.stringify(obj));
+}
+
+/* ---- Chunked upload (badi file, kam memory) ----
+ * POST /upload/start   headers: X-File-Name, X-Title, X-Bundle-Id,
+ *                      X-Version, X-File-Size  -> { id, chunkSize, totalChunks }
+ * POST /upload/chunk?id=<id>&index=<n>  raw chunk body (<=5 MB, retry safe:
+ *                      wahi index dobara bhejne se purana tukda badal jata hai)
+ * POST /upload/finish?id=<id>  tukde jod ke .ipa banata hai, wahi jawab
+ *                      jo purana /upload deta tha.
+ * Tukde UPLOAD_DIR/.partial/<id>/ mein rehte hain, 24 ghante se purane
+ * adhoore upload apne aap saaf ho jate hain. */
+function partialDir(id) {
+  if (!validId(id)) throw new Error("bad id");
+  return path.join(UPLOAD_DIR, ".partial", id);
+}
+function partMetaPath(id) {
+  if (!validId(id)) throw new Error("bad id");
+  return path.join(UPLOAD_DIR, ".partial", id + ".part.json");
+}
+function readPartMeta(id) {
+  if (!validId(id)) return null;
+  try { return JSON.parse(fs.readFileSync(partMetaPath(id), "utf8")); }
+  catch (e) { return null; }
+}
+function rmDir(dir) {
+  try {
+    var names = fs.readdirSync(dir);
+    for (var i = 0; i < names.length; i++) {
+      try { fs.unlinkSync(path.join(dir, names[i])); } catch (e) {}
+    }
+    fs.rmdirSync(dir);
+  } catch (e) {}
+}
+function cleanupStalePartials() {
+  var base = path.join(UPLOAD_DIR, ".partial");
+  var names = [];
+  try { names = fs.readdirSync(base); } catch (e) { return; }
+  var cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  for (var i = 0; i < names.length; i++) {
+    var p = path.join(base, names[i]);
+    try {
+      var st = fs.statSync(p);
+      if (st.mtimeMs < cutoff) {
+        if (st.isDirectory()) rmDir(p); else fs.unlinkSync(p);
+      }
+    } catch (e) {}
+  }
+}
+function uploadMetaFromHeaders(req) {
+  var fileName = cleanText(path.basename(safeDecode(req.headers["x-file-name"] || "app.ipa")), 120);
+  if (!/\.ipa(?:\s+\d+)?$/i.test(fileName)) return null;
+  fileName = fileName.replace(/\.ipa(?:\s+\d+)?$/i, ".ipa");
+  return {
+    fileName: fileName,
+    title: cleanText(safeDecode(req.headers["x-title"] || ""), 100) ||
+      fileName.replace(/\.ipa$/i, ""),
+    bundleId: cleanBundleId(safeDecode(req.headers["x-bundle-id"] || "")),
+    version: cleanVersion(safeDecode(req.headers["x-version"] || ""))
+  };
+}
+function finishUploadResponse(req, res, id, meta, sizeBytes) {
+  var full = {
+    id: id, fileName: meta.fileName, title: meta.title,
+    bundleId: meta.bundleId, version: meta.version,
+    sizeBytes: sizeBytes, createdAt: new Date().toISOString()
+  };
+  fs.writeFileSync(metaPath(id), JSON.stringify(full, null, 2));
+  var base = baseUrl(req);
+  var manifestUrl = base + "/m/" + id + ".plist";
+  sendJson(res, 200, {
+    id: id, fileName: meta.fileName, title: meta.title,
+    sizeBytes: sizeBytes,
+    ipaUrl: base + "/files/" + id + ".ipa",
+    manifestUrl: manifestUrl,
+    installUrl: installUrl(manifestUrl),
+    installPageUrl: base + "/i/" + id,
+    isHttps: base.indexOf("https://") === 0
+  });
+}
+function handleUploadStart(req, res) {
+  var meta = uploadMetaFromHeaders(req);
+  if (!meta) return sendJson(res, 400, { error: "Sirf .ipa file upload karo." });
+  var size = parseInt(req.headers["x-file-size"] || "0", 10);
+  if (!size || size < 1) return sendJson(res, 400, { error: "File khaali hai." });
+  if (size > MAX_BYTES) {
+    return sendJson(res, 413, { error: "File bahut badi hai (max " +
+      Math.round(MAX_BYTES / 1048576) + " MB)." });
+  }
+  cleanupStalePartials();
+  var id = crypto.randomBytes(6).toString("hex");
+  meta.sizeBytes = size;
+  meta.totalChunks = Math.ceil(size / CHUNK_BYTES);
+  meta.chunkSize = CHUNK_BYTES;
+  try {
+    fs.mkdirSync(partialDir(id), { recursive: true });
+    fs.writeFileSync(partMetaPath(id), JSON.stringify(meta));
+  } catch (e) {
+    return sendJson(res, 500, { error: "Upload shuru nahi hua." });
+  }
+  req.resume();
+  sendJson(res, 200, { id: id, chunkSize: CHUNK_BYTES, totalChunks: meta.totalChunks });
+}
+function handleUploadChunk(req, res, query) {
+  var id = String(query.id || "");
+  var index = parseInt(query.index, 10);
+  var meta = readPartMeta(id);
+  if (!meta) return sendJson(res, 404, { error: "Upload nahi mila. Dobara shuru karo." });
+  if (isNaN(index) || index < 0 || index >= meta.totalChunks) {
+    return sendJson(res, 400, { error: "Galat tukda number." });
+  }
+  var expected = index === meta.totalChunks - 1
+    ? meta.sizeBytes - CHUNK_BYTES * (meta.totalChunks - 1)
+    : CHUNK_BYTES;
+  var declared = parseInt(req.headers["content-length"] || "0", 10);
+  if (declared > CHUNK_BYTES) {
+    return sendJson(res, 413, { error: "Tukda bahut bada hai." });
+  }
+  var dest = path.join(partialDir(id), index + ".part");
+  var tmp = dest + ".tmp";
+  var out = fs.createWriteStream(tmp);
+  var received = 0, failed = false;
+  req.on("data", function (c) {
+    received += c.length;
+    if (received > CHUNK_BYTES && !failed) {
+      failed = true; out.destroy();
+      fs.unlink(tmp, function () {});
+      sendJson(res, 413, { error: "Tukda bahut bada hai." });
+      req.destroy();
+    }
+  });
+  req.pipe(out);
+  out.on("error", function () {
+    if (!failed) { failed = true; sendJson(res, 500, { error: "Tukda save nahi hua." }); }
+  });
+  req.on("error", function () {
+    if (!failed) { failed = true; out.destroy(); fs.unlink(tmp, function () {}); }
+  });
+  out.on("finish", function () {
+    if (failed) return;
+    if (received !== expected) {
+      fs.unlink(tmp, function () {});
+      return sendJson(res, 400, { error: "Tukda adhoora aaya, dobara bhejo." });
+    }
+    try { fs.renameSync(tmp, dest); }
+    catch (e) { return sendJson(res, 500, { error: "Tukda save nahi hua." }); }
+    sendJson(res, 200, { ok: true, index: index });
+  });
+}
+function handleUploadFinish(req, res, query) {
+  var id = String(query.id || "");
+  var meta = readPartMeta(id);
+  if (!meta) return sendJson(res, 404, { error: "Upload nahi mila. Dobara shuru karo." });
+  req.resume();
+  var dir = partialDir(id);
+  for (var i = 0; i < meta.totalChunks; i++) {
+    if (!fs.existsSync(path.join(dir, i + ".part"))) {
+      return sendJson(res, 400, { error: "Upload adhoora hai, tukda " + (i + 1) + " nahi aaya." });
+    }
+  }
+  var dest = ipaPath(id);
+  var out = fs.createWriteStream(dest);
+  var idx = 0, total = 0, failed = false;
+  function fail(msg) {
+    if (failed) return; failed = true;
+    out.destroy();
+    fs.unlink(dest, function () {});
+    sendJson(res, 500, { error: msg });
+  }
+  out.on("error", function () { fail("File jod nahi payi."); });
+  function next() {
+    if (failed) return;
+    if (idx >= meta.totalChunks) {
+      out.end(function () {
+        if (failed) return;
+        if (total !== meta.sizeBytes) return fail("File ka size match nahi hua.");
+        rmDir(dir);
+        try { fs.unlinkSync(partMetaPath(id)); } catch (e) {}
+        finishUploadResponse(req, res, id, meta, total);
+      });
+      return;
+    }
+    var rs = fs.createReadStream(path.join(dir, idx + ".part"));
+    rs.on("data", function (c) { total += c.length; });
+    rs.on("error", function () { fail("File jod nahi payi."); });
+    rs.on("end", function () { idx++; next(); });
+    rs.pipe(out, { end: false });
+  }
+  next();
 }
 
 function handleUpload(req, res) {
@@ -334,6 +525,9 @@ function route(req, res) {
   var pathname = parsed.pathname || "/";
 
   if (req.method === "POST" && pathname === "/upload") return handleUpload(req, res);
+  if (req.method === "POST" && pathname === "/upload/start") return handleUploadStart(req, res);
+  if (req.method === "POST" && pathname === "/upload/chunk") return handleUploadChunk(req, res, parsed.query);
+  if (req.method === "POST" && pathname === "/upload/finish") return handleUploadFinish(req, res, parsed.query);
 
   if (req.method !== "GET" && req.method !== "HEAD") {
     return send(res, 405, "text/plain; charset=utf-8", "Method not allowed");

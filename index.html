@@ -256,33 +256,6 @@
     var t0 = new Date().getTime();
     var lastLoaded = 0, lastTime = t0, speed = 0;
 
-    var xhr = new XMLHttpRequest();
-    xhr.open("POST", "/upload", true);
-    xhr.setRequestHeader("Content-Type", "application/octet-stream");
-    xhr.setRequestHeader("X-File-Name",
-      encodeURIComponent(file.name.replace(/\.ipa(?:\s+\d+)?$/i, ".ipa")));
-    xhr.setRequestHeader("X-Title", encodeURIComponent(f.title));
-    xhr.setRequestHeader("X-Bundle-Id", encodeURIComponent(f.bundleId));
-    xhr.setRequestHeader("X-Version", encodeURIComponent(f.version));
-    if (xhr.upload) {
-      xhr.upload.onprogress = function (e) {
-        if (!e.lengthComputable) return;
-        var now = new Date().getTime();
-        var pct = Math.round(e.loaded * 100 / e.total);
-        $("barInner").style.width = pct + "%";
-        if (now > lastTime && e.loaded > lastLoaded) {
-          var inst = (e.loaded - lastLoaded) * 1000 / (now - lastTime);
-          speed = speed ? (speed * 0.7 + inst * 0.3) : inst;
-          lastLoaded = e.loaded; lastTime = now;
-        }
-        var txt = "Upload " + pct + "%  (" + fmtSize(e.loaded) + " / " + fmtSize(e.total) + ")";
-        if (speed > 0) {
-          txt += "  •  " + fmtSize(speed) + "/sec";
-          if (e.loaded < e.total) txt += "  •  " + fmtTime((e.total - e.loaded) / speed);
-        }
-        $("uploadStatus").textContent = txt;
-      };
-    }
     function fail(msg) {
       uploading = false;
       btn.disabled = false;
@@ -291,25 +264,139 @@
       $("uploadStatus").textContent = "";
       $("uploadError").textContent = msg;
     }
-    xhr.onreadystatechange = function () {
-      if (xhr.readyState !== 4) return;
-      var data = null;
-      try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
-      if (xhr.status >= 200 && xhr.status < 300 && data && data.installUrl) {
-        uploading = false;
-        $("barInner").style.width = "100%";
-        $("uploadStatus").textContent = "Upload pura. Install link ban gaya.";
-        if (!data.isHttps) {
-          $("uploadError").textContent = "Ye server abhi HTTPS par nahi hai. " +
-            "iPhone install ke liye public HTTPS address zaroori hai.";
-        }
-        showResult(data.fileName, data.manifestUrl, data.ipaUrl);
-      } else {
-        fail((data && data.error) || "Upload nahi hua. Server chal raha hai ke nahi, check karo.");
+    function progress(loaded) {
+      var now = new Date().getTime();
+      var pct = file.size ? Math.min(100, Math.round(loaded * 100 / file.size)) : 0;
+      $("barInner").style.width = pct + "%";
+      if (now > lastTime && loaded > lastLoaded) {
+        var inst = (loaded - lastLoaded) * 1000 / (now - lastTime);
+        speed = speed ? (speed * 0.7 + inst * 0.3) : inst;
+        lastLoaded = loaded; lastTime = now;
       }
+      var txt = "Upload " + pct + "%  (" + fmtSize(loaded) + " / " + fmtSize(file.size) + ")";
+      if (speed > 0) {
+        txt += "  •  " + fmtSize(speed) + "/sec";
+        if (loaded < file.size) txt += "  •  " + fmtTime((file.size - loaded) / speed);
+      }
+      $("uploadStatus").textContent = txt;
+    }
+    function done(data) {
+      uploading = false;
+      $("barInner").style.width = "100%";
+      $("uploadStatus").textContent = "Upload pura. Install link ban gaya.";
+      if (!data.isHttps) {
+        $("uploadError").textContent = "Ye server abhi HTTPS par nahi hai. " +
+          "iPhone install ke liye public HTTPS address zaroori hai.";
+      }
+      showResult(data.fileName, data.manifestUrl, data.ipaUrl);
+    }
+    function postJson(path, headers, body, cb) {
+      var xhr = new XMLHttpRequest();
+      xhr.open("POST", path, true);
+      for (var k in headers) xhr.setRequestHeader(k, headers[k]);
+      xhr.onreadystatechange = function () {
+        if (xhr.readyState !== 4) return;
+        var data = null;
+        try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
+        cb(xhr.status, data);
+      };
+      xhr.onerror = function () { cb(0, null); };
+      xhr.send(body || null);
+      return xhr;
+    }
+    var metaHeaders = {
+      "Content-Type": "application/octet-stream",
+      "X-File-Name": encodeURIComponent(file.name.replace(/\.ipa(?:\s+\d+)?$/i, ".ipa")),
+      "X-Title": encodeURIComponent(f.title),
+      "X-Bundle-Id": encodeURIComponent(f.bundleId),
+      "X-Version": encodeURIComponent(f.version),
+      "X-File-Size": String(file.size)
     };
-    xhr.onerror = function () { fail("Network error. Dobara try karo."); };
-    xhr.send(file);
+
+    // Chunked upload: 5 MB ke tukde ek-ek karke, har tukde par 3 try.
+    // Ek tukda fail ho to poori file dobara nahi bhejni padti.
+    postJson("/upload/start", metaHeaders, null, function (status, data) {
+      if (status === 404) { legacyUpload(); return; } // purana server
+      if (!data || !data.id) {
+        fail((data && data.error) || "Upload shuru nahi hua. Dobara try karo.");
+        return;
+      }
+      var id = data.id;
+      var chunkSize = data.chunkSize || (5 * 1024 * 1024);
+      var totalChunks = data.totalChunks || Math.ceil(file.size / chunkSize);
+      var slice = file.slice || file.webkitSlice || file.mozSlice;
+      function sendChunk(index, attempt) {
+        if (index >= totalChunks) { finish(); return; }
+        var from = index * chunkSize;
+        var to = Math.min(file.size, from + chunkSize);
+        var blob = slice.call(file, from, to);
+        var xhr = new XMLHttpRequest();
+        xhr.open("POST", "/upload/chunk?id=" + encodeURIComponent(id) +
+          "&index=" + index, true);
+        xhr.setRequestHeader("Content-Type", "application/octet-stream");
+        if (xhr.upload) {
+          xhr.upload.onprogress = function (e) {
+            if (e.lengthComputable) progress(from + e.loaded);
+          };
+        }
+        function retryOrFail(msg) {
+          if (attempt < 3) {
+            $("uploadStatus").textContent = "Tukda " + (index + 1) + "/" +
+              totalChunks + " dobara bhej raha hai...";
+            setTimeout(function () { sendChunk(index, attempt + 1); },
+              attempt * 2000);
+          } else { fail(msg); }
+        }
+        xhr.onreadystatechange = function () {
+          if (xhr.readyState !== 4) return;
+          var d = null;
+          try { d = JSON.parse(xhr.responseText); } catch (e) { d = null; }
+          if (xhr.status >= 200 && xhr.status < 300 && d && d.ok) {
+            progress(to);
+            sendChunk(index + 1, 1);
+          } else if (xhr.status >= 400 && xhr.status < 500 && xhr.status !== 408) {
+            fail((d && d.error) || "Upload ruk gaya. Dobara try karo.");
+          } else {
+            retryOrFail((d && d.error) ||
+              "Upload beech mein ruk gaya. Dobara try karo, page khula rakho.");
+          }
+        };
+        xhr.onerror = function () {
+          retryOrFail("Network error. Dobara try karo, page khula rakho.");
+        };
+        xhr.send(blob);
+      }
+      function finish() {
+        $("uploadStatus").textContent = "Upload pura, file jud rahi hai...";
+        postJson("/upload/finish?id=" + encodeURIComponent(id), {}, null,
+          function (status, data) {
+            if (status >= 200 && status < 300 && data && data.installUrl) done(data);
+            else fail((data && data.error) || "File jud nahi payi. Dobara try karo.");
+          });
+      }
+      sendChunk(0, 1);
+    });
+
+    function legacyUpload() {
+      var xhr = new XMLHttpRequest();
+      xhr.open("POST", "/upload", true);
+      for (var k in metaHeaders) xhr.setRequestHeader(k, metaHeaders[k]);
+      if (xhr.upload) {
+        xhr.upload.onprogress = function (e) {
+          if (e.lengthComputable) progress(e.loaded);
+        };
+      }
+      xhr.onreadystatechange = function () {
+        if (xhr.readyState !== 4) return;
+        var data = null;
+        try { data = JSON.parse(xhr.responseText); } catch (e) { data = null; }
+        if (xhr.status >= 200 && xhr.status < 300 && data && data.installUrl) done(data);
+        else fail((data && data.error) ||
+          "Upload nahi hua. Server chal raha hai ke nahi, check karo.");
+      };
+      xhr.onerror = function () { fail("Network error. Dobara try karo."); };
+      xhr.send(file);
+    }
   }
 
   function renderLibrary(apps) {
